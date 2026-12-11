@@ -55,6 +55,13 @@ deploys it, and starts the game windowed at 1280x720 with an isolated cache unde
 `build\pz-run`. It requires the PzCore agent to be installed in the game launcher config first;
 `tools\run-game.ps1` refuses to start otherwise.
 
+Ignore `AngelCodeFont failed to load page 0 texture` errors for `mainfont_0.png`,
+`mainfont2_0.png`, and `zomboidDialogue.bmfc_0.png` in the output: they come from the
+vanilla 42.x install (those BMFont page textures are absent or misnamed in the game
+files — e.g. `zomboidDialogue.fnt` points at `zomboidDialogue.bmfc_0.png` while the
+shipped file is `zomboidDialogue_0.png`), they also appear on an unmodded Steam
+launch, and the game boots past them.
+
 After the first launch the loop is: edit, then Build (Ctrl+F9 in IntelliJ), and the game
 updates live through hot reload, which watches `build\classes\java\main` by default
 (`-PpzHotReload=<dir>` to change it). Running `./gradlew classes --continuous` in a second

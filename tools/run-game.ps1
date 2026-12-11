@@ -76,9 +76,18 @@ function Install-Mod([string]$source) {
     $idLine = Get-Content -LiteralPath $info.FullName | Where-Object { $_ -match '^\s*id\s*=' } | Select-Object -First 1
     $id = ($idLine -replace '^\s*id\s*=\s*', '').Trim()
     if (-not $id) { return }
+    # mod.info sits in a version folder (common/, 42.23/, ...) inside the mod
+    # root, or directly in the root in flat layouts. Copy the root's contents
+    # so nested sources (e.g. PzCore\mod\PzCore\common\mod.info) do not end up
+    # double-nested at mods\<id>\<id>\..., where the loader finds no mod.info.
+    $modRoot = $info.Directory.FullName
+    if ($info.Directory.Name -eq 'common' -or $info.Directory.Name -match '^\d+(\.\d+)+$') {
+        $modRoot = $info.Directory.Parent.FullName
+    }
     $target = Join-Path $modsDir $id
     Remove-Item -Recurse -Force $target -ErrorAction SilentlyContinue
-    Copy-Item -Recurse -Force $source $target
+    New-Item -ItemType Directory -Force -Path $target | Out-Null
+    Get-ChildItem -LiteralPath $modRoot -Force | Copy-Item -Recurse -Force -Destination $target
     if (-not $enabled.Contains($id)) { $enabled.Add($id) }
     Write-Host "mod: $id" -ForegroundColor DarkGray
 }
@@ -94,6 +103,22 @@ $list = "VERSION = 1,`n`nmods`n{`n"
 foreach ($id in $enabled) { $list += "    mod = $id,`n" }
 $list += "}`n`nmaps`n{`n}`n"
 [System.IO.File]::WriteAllText((Join-Path $modsDir 'default.txt'), $list)
+
+# The game wipes default.txt on first launch in a fresh cache dir unless the
+# release sentinel exists (resetDefaultModsForNewRelease runs at "Loading
+# Mods", before loadMods). Seed it -- copying the name from the real profile
+# when present -- so the mods above survive the first launch.
+$sentinelSeeded = $false
+$userModsDir = Join-Path $env:USERPROFILE 'Zomboid\mods'
+if (Test-Path -LiteralPath $userModsDir) {
+    foreach ($sentinel in Get-ChildItem -LiteralPath $userModsDir -Filter 'reset-mods-*.txt' -File -ErrorAction SilentlyContinue) {
+        Copy-Item -LiteralPath $sentinel.FullName -Destination (Join-Path $modsDir $sentinel.Name) -Force
+        $sentinelSeeded = $true
+    }
+}
+if (-not $sentinelSeeded) {
+    [System.IO.File]::WriteAllText((Join-Path $modsDir 'reset-mods-42_00.txt'), 'If this file does not exist, default.txt will be reset to empty (no mods active).')
+}
 
 Write-Host "run dir: $run" -ForegroundColor DarkGray
 if ($PrepareOnly) { return }
