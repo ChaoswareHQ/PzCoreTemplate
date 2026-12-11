@@ -1,6 +1,13 @@
 import org.gradle.api.tasks.bundling.AbstractArchiveTask
 import org.gradle.jvm.toolchain.JavaToolchainService
+import java.nio.file.FileSystems
+import java.nio.file.StandardWatchEventKinds
+import java.nio.file.WatchKey
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import javax.tools.DiagnosticCollector
+import javax.tools.JavaFileObject
+import javax.tools.ToolProvider
 
 plugins {
     java
@@ -314,60 +321,129 @@ tasks.register<JavaExec>("runGame") {
         }
         println("run dir: $runDir")
 
-        // Compile-on-save watcher (plain javac): IDE auto-make does not fire while the
-        // game runs, and a Gradle-session build would queue behind this task.
+        // Compile-on-save watcher: IDE auto-make does not fire while the game runs,
+        // and a Gradle-session build would queue behind this task, so edited sources
+        // are recompiled here with the in-process javac (no JVM spawn per save).
+        // A failed compile keeps the previous classes and is retried on the next poll.
         if (hotReloadDir != null) {
             val javac = findJavac()
+            val inProcess = ToolProvider.getSystemJavaCompiler() != null
             val stubJar = pzSdk.outputJar.get().asFile
             val srcDir = projectDir.resolve("src/main/java")
-            if (javac != null && stubJar.isFile && srcDir.isDirectory) {
+            if ((inProcess || javac != null) && stubJar.isFile && srcDir.isDirectory) {
                 fun snapshot(): Map<String, String> =
                     srcDir
                         .walkTopDown()
                         .filter { it.isFile && it.extension == "java" }
                         .associate { it.absolutePath to "${it.lastModified()}:${it.length()}" }
+
+                fun compileChanged(files: List<String>): Boolean {
+                    val options =
+                        listOf(
+                            "-cp",
+                            "${stubJar.absolutePath};${hotReloadDir.absolutePath}",
+                            "-d",
+                            hotReloadDir.absolutePath,
+                            "-sourcepath",
+                            srcDir.absolutePath,
+                            "-encoding",
+                            "UTF-8",
+                        )
+                    val compiler = ToolProvider.getSystemJavaCompiler()
+                    if (compiler != null) {
+                        val diagnostics = DiagnosticCollector<JavaFileObject>()
+                        val fileManager = compiler.getStandardFileManager(diagnostics, null, null)
+                        return try {
+                            val units = fileManager.getJavaFileObjectsFromStrings(files)
+                            val task = compiler.getTask(null, fileManager, diagnostics, options, null, units)
+                            val ok = task.call()
+                            diagnostics.diagnostics.forEach { println(it) }
+                            ok
+                        } finally {
+                            fileManager.close()
+                        }
+                    }
+                    val args = options + files
+                    return ProcessBuilder(listOf(javac!!.absolutePath) + args).inheritIO().start().waitFor() == 0
+                }
                 watcherThread =
                     Thread({
-                        var snap = snapshot()
-                        while (!stopWatcher.get()) {
-                            try {
-                                Thread.sleep(700)
-                            } catch (e: InterruptedException) {
-                                break
+                        val watchService = FileSystems.getDefault().newWatchService()
+
+                        fun registerAllDirs() {
+                            srcDir
+                                .walkTopDown()
+                                .filter { it.isDirectory }
+                                .forEach {
+                                    it
+                                        .toPath()
+                                        .register(
+                                            watchService,
+                                            StandardWatchEventKinds.ENTRY_CREATE,
+                                            StandardWatchEventKinds.ENTRY_MODIFY,
+                                        )
+                                }
+                        }
+                        registerAllDirs()
+                        var applied = snapshot()
+                        try {
+                            while (!stopWatcher.get()) {
+                                val firstKey =
+                                    try {
+                                        watchService.take()
+                                    } catch (e: InterruptedException) {
+                                        break
+                                    }
+                                var key: WatchKey? = firstKey
+                                while (key != null) {
+                                    key.pollEvents()
+                                    key.reset()
+                                    key =
+                                        try {
+                                            watchService.poll(40, TimeUnit.MILLISECONDS)
+                                        } catch (e: InterruptedException) {
+                                            break
+                                        }
+                                }
+                                registerAllDirs()
+                                val current = snapshot()
+                                if (current == applied) {
+                                    continue
+                                }
+                                val deleted = applied.keys.any { it !in current }
+                                val targets =
+                                    if (deleted) {
+                                        current.keys.toList()
+                                    } else {
+                                        current.filter { (path, sig) -> applied[path] != sig }.keys.toList()
+                                    }
+                                if (targets.isEmpty()) {
+                                    applied = current
+                                    continue
+                                }
+                                println("[hot-reload watcher] compiling ${targets.size} changed source(s)...")
+                                var ok = false
+                                for (attempt in 1..3) {
+                                    ok = compileChanged(targets)
+                                    if (ok) {
+                                        break
+                                    }
+                                    println("[hot-reload watcher] compile failed (attempt $attempt) - retrying...")
+                                    try {
+                                        Thread.sleep(200)
+                                    } catch (e: InterruptedException) {
+                                        break
+                                    }
+                                }
+                                println("[hot-reload watcher] javac exit=${if (ok) 0 else 1}")
+                                if (ok) {
+                                    applied = snapshot()
+                                } else {
+                                    println("[hot-reload watcher] compile FAILED - keeping previous classes, fix the error and save again")
+                                }
                             }
-                            val current = snapshot()
-                            if (current == snap) {
-                                continue
-                            }
-                            try {
-                                Thread.sleep(300)
-                            } catch (e: InterruptedException) {
-                                break
-                            }
-                            val sources =
-                                srcDir
-                                    .walkTopDown()
-                                    .filter { it.isFile && it.extension == "java" }
-                                    .map { it.absolutePath }
-                                    .toList()
-                            if (sources.isNotEmpty()) {
-                                println("[hot-reload watcher] compiling ${sources.size} source(s)...")
-                                val code =
-                                    ProcessBuilder(
-                                        listOf(
-                                            javac.absolutePath,
-                                            "-cp",
-                                            "${stubJar.absolutePath};${hotReloadDir.absolutePath}",
-                                            "-d",
-                                            hotReloadDir.absolutePath,
-                                        ) +
-                                            sources,
-                                    ).inheritIO()
-                                        .start()
-                                        .waitFor()
-                                println("[hot-reload watcher] javac exit=$code")
-                            }
-                            snap = snapshot()
+                        } finally {
+                            watchService.close()
                         }
                     })
                         .apply {
@@ -375,9 +451,9 @@ tasks.register<JavaExec>("runGame") {
                             name = "pzcore-hot-reload-watcher"
                             start()
                         }
-                println("hot reload watcher: javac=$javac watching $srcDir")
+                println("hot reload watcher: watching $srcDir (in-process javac: $inProcess, javac exe: $javac)")
             } else {
-                println("hot reload watcher: javac/stubs not found - rebuild manually (Ctrl+F9) after edits")
+                println("hot reload watcher: no javac available - rebuild manually (Ctrl+F9) after edits")
             }
         }
 
