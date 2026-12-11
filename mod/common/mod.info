@@ -1,0 +1,8 @@
+name=My Mod
+id=MyMod
+author=YourName
+description=A PzCore mod built from PzCoreTemplate. Rename id and name before publishing.
+require=PzCore
+poster=poster.png
+icon=icon.png
+modversion=0.1.0

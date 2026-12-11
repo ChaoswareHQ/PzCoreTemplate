@@ -2,7 +2,7 @@ import org.gradle.api.tasks.bundling.AbstractArchiveTask
 
 plugins {
     java
-    id("com.chaoswarehq.pz-stub") version "0.1.1"
+    id("com.chaoswarehq.pz-sdk") version "0.2.0"
     id("com.diffplug.spotless") version "8.12.0"
 }
 
@@ -41,7 +41,7 @@ val pzGameDir =
         .gradleProperty("pzGameDir")
         .orElse(providers.environmentVariable("PZ_GAME_DIR"))
 
-pzStub {
+pzSdk {
     gameDir.set(pzGameDir)
 }
 
@@ -56,16 +56,34 @@ tasks.withType<AbstractArchiveTask>().configureEach {
     isReproducibleFileOrder = true
 }
 
-val deployMod =
-    tasks.register<Copy>("deployMod") {
-        group = "pzcore"
-        description = "Copies the mod jar to the PzCore mods directory."
+val modsRoot =
+    providers
+        .gradleProperty("pzModsDir")
+        .map { file(it) }
+        .orElse(providers.provider { File(System.getProperty("user.home"), "Zomboid/mods") })
 
-        from(tasks.jar)
-        into(
-            providers
-                .gradleProperty("pzModsDir")
-                .map { file(it) }
-                .getOrElse(File(System.getProperty("user.home"), "Zomboid/PzCore/mods")),
-        )
-    }
+val modId =
+    providers
+        .fileContents(layout.projectDirectory.file("mod/common/mod.info"))
+        .asText
+        .map { text ->
+            text
+                .lineSequence()
+                .firstOrNull { it.trim().startsWith("id=") }
+                ?.substringAfter('=')
+                ?.trim() ?: error("mod/common/mod.info has no id=")
+        }
+
+tasks.register<Sync>("deployMod") {
+    group = "pzcore"
+    description = "Copies the mod metadata and the built jar to the game mod store."
+    from("mod")
+    from(tasks.jar) { into("common/media/java") }
+    into(modsRoot.zip(modId) { root, id -> root.resolve(id) })
+}
+
+tasks.register<Exec>("runGame") {
+    group = "pzcore"
+    description = "Runs Project Zomboid windowed with the template mod (requires the PzCore agent)."
+    commandLine("powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "tools/run-game.ps1")
+}

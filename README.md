@@ -1,22 +1,12 @@
 # PzCoreTemplate
 
 ## Setup
-
-The `com.chaoswarehq.pz-stub` Gradle plugin (from [ChaoswareHQ/PzCore](https://github.com/ChaoswareHQ/PzCore))
-harvests `zombie.jar` API stubs from your local Project Zomboid install and puts them on the
-compile classpath, so game classes are available in your IDE. It is installed from GitHub —
-either from a sibling PzCore checkout next to this template, or from the `PzCore` git
-submodule:
-
 ```powershell
 git clone https://github.com/ChaoswareHQ/PzCoreTemplate.git
 ```
 
-Without submodules, clone PzCore next to this template instead, or run
-`./gradlew :pz-stub:publishToMavenLocal` inside a PzCore checkout (the template also checks
-`mavenLocal()`). Once the plugin is accepted on the
-[Gradle Plugin Portal](https://plugins.gradle.org/plugin/com.chaoswarehq.pz-stub), it also
-resolves from there with no local checkout at all.
+The `com.chaoswarehq.pz-sdk` plugin resolves from the
+[Gradle Plugin Portal](https://plugins.gradle.org/plugin/com.chaoswarehq.pz-sdk).
 
 Then build (the `generateZombieStubs` task runs before compilation):
 
@@ -55,5 +45,12 @@ The agent reads the method name and its first parameter:
   `onEnterUpdate(int tick)`; the agent resolves the owning class from the game API index when
   exactly one static `update(int)` exists.
 
-Build the mod with `./gradlew jar`, then copy it (or run `./gradlew deployMod`) into
-`%USERPROFILE%\Zomboid\PzCore\mods`.
+Build the mod with `./gradlew jar`, then run `./gradlew deployMod` to copy the mod metadata
+(`mod\`) and the built jar into `%USERPROFILE%\Zomboid\mods\<mod id>\`.
+
+## Running
+
+`./gradlew runGame` (or `.run\Run Game` in IntelliJ, `runGame` in VS Code) starts the game
+windowed at 1280x720 with an isolated cache under `build\pz-run`, so the game install and your
+real `Zomboid` folder are not modified. It requires the PzCore agent to be installed in the
+game launcher config first; `tools\run-game.ps1` refuses to start otherwise.
