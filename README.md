@@ -15,7 +15,7 @@ Then build (the `generateZombieStubs` task runs before compilation):
 ./gradlew jar                    # build the mod
 ```
 
-The game install is auto-detected (Steam/GOG); override with `-PpzGameDir=<path>` or the
+The game install is auto-detected (Steam/GOG); override with `-Ppzcore.gameDir=<path>` (legacy `-PpzGameDir` also works) or the
 `PZ_GAME_DIR` environment variable. This template only needs the stub jar to compile — the
 PzCore agent runs in the game separately and is not part of the mod build.
 
@@ -57,8 +57,13 @@ It requires the **PzCore SDK** agent (the GitHub/dev build with hot reload, ship
 inside the PzCore SDK package together with `tools\setup.ps1`) to be installed in the
 game launcher config first; the `runGame` task refuses to start otherwise. The
 end-user **PzCore** agent published on Workshop intentionally has no
-hot reload. Workshop mods can be enabled for a dev run with `-PpzWorkshopIds=111,222`
-(subscribe in Steam first; they load read-only from workshop content).
+hot reload. Workshop mods are declared in a nested block in `pzCore { … }`
+(`workshop { mod("Some Mod", "111222333") }`, or one-off with `-PpzWorkshopIds=111,222`) and
+installed by Gradle into the dev cache (`Zomboid\mods\<mod id>\`, listed readably in
+`Zomboid\mods\pzcore-modlist.txt`). Missing workshop content is downloaded first — via
+SteamCMD using its cached login for an account that owns Project Zomboid (no subscription
+needed; log SteamCMD in once interactively), falling back to the Steam client. Run
+`./gradlew prepareRunDir` to install mods (downloads included) without launching the game.
 
 Ignore `AngelCodeFont failed to load page 0 texture` errors for `mainfont_0.png`,
 `mainfont2_0.png`, and `zomboidDialogue.bmfc_0.png` in the output: they come from the

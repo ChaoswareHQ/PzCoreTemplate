@@ -2,7 +2,7 @@ import org.gradle.api.tasks.bundling.AbstractArchiveTask
 
 plugins {
     java
-    id("com.chaoswarehq.pzcore-sdk") version "0.5.1"
+    id("com.chaoswarehq.pzcore-sdk") version "0.7.2"
     id("com.diffplug.spotless") version "8.12.0"
 }
 
@@ -34,25 +34,21 @@ java {
     }
 }
 
-// Harvest zombie.jar stubs from the local game install (auto-detected, or point
-// -PpzGameDir / PZ_GAME_DIR at it). The plugin compiles against the generated jar.
-val pzGameDir =
-    providers
-        .gradleProperty("pzGameDir")
-        .orElse(providers.environmentVariable("PZ_GAME_DIR"))
-
-pzSdk {
-    gameDir.set(pzGameDir)
-}
-
 // Game launch configuration lives in the pzcore-sdk plugin (prepareRunDir and
 // runGame tasks); this project only declares which mods to install into the
-// isolated dev cache. Defaults: agentJar=~/Zomboid/PzCore/pz-agent.jar,
-// hotReload on with classes dir build/classes/java/main,
-// cacheDir=<project>/Zomboid, 1280x720. Override here or via -PpzAgentJar,
-// -PpzHotReload (empty disables), -PpzWidth, -PpzHeight, -PpzWorkshopIds=111,222.
-pzGame {
+// isolated dev cache. The game install is auto-detected (override with
+// -Ppzcore.gameDir, legacy -PpzGameDir, or PZ_GAME_DIR). Defaults:
+// agentJar=~/Zomboid/PzCore/pz-agent.jar, hotReload on with classes dir
+// build/classes/java/main, cacheDir=<project>/Zomboid, 1280x720. Override here
+// or via -PpzAgentJar, -PpzHotReload (empty disables), -PpzWidth, -PpzHeight,
+// -PpzWorkshopIds=111,222.
+pzCore {
     mods.set(listOf(file("mod"), file("../PzCore/mod")))
+    // workshop {
+    //     mod("Torch", "1542069453")
+    //     mod("Better Sorting", "2313387159")
+    // }
+    // jvmArgs.add("-Xmx4096m")
 }
 
 tasks.withType<JavaCompile>().configureEach {
