@@ -27,6 +27,7 @@ replay_pid*
 # Gradle
 .gradle/
 build/
+Zomboid/
 
 # IDEs
 .idea/*

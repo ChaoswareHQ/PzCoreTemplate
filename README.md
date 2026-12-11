@@ -5,8 +5,8 @@
 git clone https://github.com/ChaoswareHQ/PzCoreTemplate.git
 ```
 
-The `com.chaoswarehq.pz-sdk` plugin resolves from the
-[Gradle Plugin Portal](https://plugins.gradle.org/plugin/com.chaoswarehq.pz-sdk).
+The `com.chaoswarehq.pzcore-sdk` plugin resolves from the
+[Gradle Plugin Portal](https://plugins.gradle.org/plugin/com.chaoswarehq.pzcore-sdk).
 
 Then build (the `generateZombieStubs` task runs before compilation):
 
@@ -50,10 +50,15 @@ Build the mod with `./gradlew jar`, then run `./gradlew deployMod` to copy the m
 
 ## Running
 
-`./gradlew runGame` (or `.run\Run Game` in IntelliJ, `runGame` in VS Code) compiles the mod,
-deploys it, and starts the game windowed at 1280x720 with an isolated cache under
-`build\pz-run`. It requires the PzCore agent to be installed in the game launcher config first;
-the `runGame` task refuses to start otherwise.
+`./gradlew runGame` (or `.run\Run Game` in IntelliJ, `runGame` in VS Code) compiles the mod
+and starts the game windowed at 1280x720 with an isolated, project-local cache under
+`Zomboid\` — dev runs never touch the real game install or your `~/Zomboid` saves.
+It requires the **PzCore SDK** agent (the GitHub/dev build with hot reload, shipped
+inside the PzCore SDK package together with `tools\setup.ps1`) to be installed in the
+game launcher config first; the `runGame` task refuses to start otherwise. The
+end-user **PzCore** agent published on Workshop intentionally has no
+hot reload. Workshop mods can be enabled for a dev run with `-PpzWorkshopIds=111,222`
+(subscribe in Steam first; they load read-only from workshop content).
 
 Ignore `AngelCodeFont failed to load page 0 texture` errors for `mainfont_0.png`,
 `mainfont2_0.png`, and `zomboidDialogue.bmfc_0.png` in the output: they come from the
