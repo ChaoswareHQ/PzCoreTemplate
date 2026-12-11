@@ -84,6 +84,17 @@ tasks.register<Sync>("deployMod") {
 
 tasks.register<Exec>("runGame") {
     group = "pzcore"
-    description = "Runs Project Zomboid windowed with the template mod (requires the PzCore agent)."
+    description = "Compiles, deploys and runs Project Zomboid windowed with hot reload."
+    dependsOn("deployMod")
     commandLine("powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "tools/run-game.ps1")
+    val hotReload =
+        providers
+            .gradleProperty("pzHotReload")
+            .getOrElse(
+                layout.buildDirectory
+                    .dir("classes/java/main")
+                    .get()
+                    .asFile.absolutePath,
+            )
+    args("-HotReload", hotReload)
 }

@@ -50,7 +50,12 @@ Build the mod with `./gradlew jar`, then run `./gradlew deployMod` to copy the m
 
 ## Running
 
-`./gradlew runGame` (or `.run\Run Game` in IntelliJ, `runGame` in VS Code) starts the game
-windowed at 1280x720 with an isolated cache under `build\pz-run`, so the game install and your
-real `Zomboid` folder are not modified. It requires the PzCore agent to be installed in the
-game launcher config first; `tools\run-game.ps1` refuses to start otherwise.
+`./gradlew runGame` (or `.run\Run Game` in IntelliJ, `runGame` in VS Code) compiles the mod,
+deploys it, and starts the game windowed at 1280x720 with an isolated cache under
+`build\pz-run`. It requires the PzCore agent to be installed in the game launcher config first;
+`tools\run-game.ps1` refuses to start otherwise.
+
+After the first launch the loop is: edit, then Build (Ctrl+F9 in IntelliJ), and the game
+updates live through hot reload, which watches `build\classes\java\main` by default
+(`-PpzHotReload=<dir>` to change it). Running `./gradlew classes --continuous` in a second
+terminal recompiles on every save, so the loop becomes just edit and save.

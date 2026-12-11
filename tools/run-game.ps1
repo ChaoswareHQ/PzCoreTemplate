@@ -6,6 +6,7 @@
 [CmdletBinding()]
 param(
     [string]$GameDir,
+    [string]$HotReload,
     [int]$Width = 1280,
     [int]$Height = 720,
     [switch]$PrepareOnly
@@ -99,7 +100,9 @@ if ($PrepareOnly) { return }
 
 $java = Join-Path $GameDir 'jre64\bin\java.exe'
 if (-not (Test-Path -LiteralPath $java)) { $java = 'java' }
-$arguments = @($vmArgs) + @(
+$extra = @()
+if ($HotReload) { $extra += "-Dpzcore.hotReload=$HotReload" }
+$arguments = @($vmArgs) + $extra + @(
     '-cp', (@($config.classpath) -join ';'),
     ($config.mainClass -replace '/', '.'),
     "-cachedir=$run"
