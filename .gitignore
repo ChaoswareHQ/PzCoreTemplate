@@ -29,7 +29,9 @@ replay_pid*
 build/
 
 # IDEs
-.idea/
+.idea/*
+!.idea/misc.xml
+!.idea/gradle.xml
 *.iml
 .vscode/
 out/

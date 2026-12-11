@@ -53,7 +53,7 @@ Build the mod with `./gradlew jar`, then run `./gradlew deployMod` to copy the m
 `./gradlew runGame` (or `.run\Run Game` in IntelliJ, `runGame` in VS Code) compiles the mod,
 deploys it, and starts the game windowed at 1280x720 with an isolated cache under
 `build\pz-run`. It requires the PzCore agent to be installed in the game launcher config first;
-`tools\run-game.ps1` refuses to start otherwise.
+the `runGame` task refuses to start otherwise.
 
 Ignore `AngelCodeFont failed to load page 0 texture` errors for `mainfont_0.png`,
 `mainfont2_0.png`, and `zomboidDialogue.bmfc_0.png` in the output: they come from the
@@ -62,7 +62,25 @@ files — e.g. `zomboidDialogue.fnt` points at `zomboidDialogue.bmfc_0.png` whil
 shipped file is `zomboidDialogue_0.png`), they also appear on an unmodded Steam
 launch, and the game boots past them.
 
-After the first launch the loop is: edit, then Build (Ctrl+F9 in IntelliJ), and the game
-updates live through hot reload, which watches `build\classes\java\main` by default
-(`-PpzHotReload=<dir>` to change it). Running `./gradlew classes --continuous` in a second
-terminal recompiles on every save, so the loop becomes just edit and save.
+After the first launch the loop is: edit, then save (Ctrl+S) — `runGame` starts a
+plain-`javac` watcher thread (no Gradle/IDE build involved, so it also works while the
+game runs from `.run`) that recompiles edited sources into the classes dir
+(`build\classes\java\main` by default, `-PpzHotReload=<dir>` to change it, empty to
+disable), and with an agent build containing hot reload installed the agent swaps hook
+bodies live when those class files change. New or removed hooks and signature changes
+still need a restart (`runGame` rebuilds and redeploys the jar first). If the startup
+output has no `hot reload: watching ...` line, the installed agent predates hot reload:
+rebuild it in the PzCore repo and re-run its `tools\setup.ps1`, then relaunch. A hook
+that throws, or a reload that fails, is logged by the agent and swallowed — the game
+keeps running the previous code instead of crashing or half-updating.
+
+Hook methods are patches: the agent calls them through injected bytecode, and no Java
+code references them. Discovery requires **both** conditions: the name must be
+`onEnter*`/`onExit*` (prefix = phase, suffix = target method), and the method must be
+`public` — either `static`, or an instance method on a class with a public no-arg
+constructor (the agent creates one instance per hook class; instance patches only run
+in hot-reload mode and are skipped with a log line in direct mode). The template ships
+`.idea/misc.xml` registering those name patterns as IntelliJ entry points, so patches
+need no `@SuppressWarnings` annotation to avoid "never used" warnings. In other IDEs,
+mark `onEnter*`/`onExit*` methods as entry points (or suppress the unused warning) once
+per project.

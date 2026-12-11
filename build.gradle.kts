@@ -1,4 +1,6 @@
 import org.gradle.api.tasks.bundling.AbstractArchiveTask
+import org.gradle.jvm.toolchain.JavaToolchainService
+import java.util.concurrent.atomic.AtomicBoolean
 
 plugins {
     java
@@ -82,19 +84,321 @@ tasks.register<Sync>("deployMod") {
     into(modsRoot.zip(modId) { root, id -> root.resolve(id) })
 }
 
-tasks.register<Exec>("runGame") {
+// --- runGame helpers (all Gradle-native; no external scripts) ---
+
+fun resolveGameDir(): File {
+    val configured = pzGameDir.getOrElse("")
+    if (configured.isNotBlank()) {
+        return file(configured)
+    }
+    try {
+        val out =
+            ProcessBuilder("reg", "query", "HKCU\\Software\\Valve\\Steam", "/v", "SteamPath")
+                .redirectErrorStream(true)
+                .start()
+                .inputStream
+                .bufferedReader()
+                .readText()
+        val steamPath =
+            Regex("""SteamPath\s+REG_SZ\s+(.+)""")
+                .find(out)
+                ?.groupValues
+                ?.get(1)
+                ?.trim()
+        if (!steamPath.isNullOrBlank()) {
+            return File(steamPath, "steamapps/common/ProjectZomboid")
+        }
+    } catch (e: Exception) {
+        // fall through to the error below
+    }
+    error("Project Zomboid not found. Pass -PpzGameDir=<path> or set PZ_GAME_DIR.")
+}
+
+fun jsonArrayBlock(
+    text: String,
+    key: String,
+): String = Regex("\"$key\"\\s*:\\s*\\[(.*?)]", RegexOption.DOT_MATCHES_ALL).find(text)?.groupValues?.get(1) ?: ""
+
+fun jsonStrings(block: String): List<String> {
+    val out = mutableListOf<String>()
+    val sb = StringBuilder()
+    var inString = false
+    var escaped = false
+    for (ch in block) {
+        if (inString) {
+            when {
+                escaped -> {
+                    sb.append(ch)
+                    escaped = false
+                }
+
+                ch == '\\' -> {
+                    escaped = true
+                }
+
+                ch == '"' -> {
+                    out += sb.toString()
+                    sb.clear()
+                    inString = false
+                }
+
+                else -> {
+                    sb.append(ch)
+                }
+            }
+        } else if (ch == '"') {
+            inString = true
+        }
+    }
+    return out
+}
+
+fun findJavac(): File? {
+    val javaHome = providers.environmentVariable("JAVA_HOME").orNull
+    if (!javaHome.isNullOrBlank()) {
+        val candidate = File(javaHome, "bin/javac.exe")
+        if (candidate.isFile) {
+            return candidate
+        }
+    }
+    try {
+        val out =
+            ProcessBuilder("where", "javac")
+                .redirectErrorStream(true)
+                .start()
+                .inputStream
+                .bufferedReader()
+                .readText()
+        val first = out.lineSequence().firstOrNull { it.isNotBlank() }?.trim()
+        if (!first.isNullOrBlank() && File(first).isFile) {
+            return File(first)
+        }
+    } catch (e: Exception) {
+        // fall through to the toolchain lookup
+    }
+    return try {
+        extensions
+            .getByType(JavaToolchainService::class.java)
+            .launcherFor { languageVersion.set(JavaLanguageVersion.of(25)) }
+            .get()
+            .metadata
+            .installationPath
+            .asFile
+            .resolve("bin/javac.exe")
+            .takeIf { it.isFile }
+    } catch (e: Exception) {
+        null
+    }
+}
+
+tasks.register<JavaExec>("runGame") {
     group = "pzcore"
     description = "Compiles, deploys and runs Project Zomboid windowed with hot reload."
     dependsOn("deployMod")
-    commandLine("powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "tools/run-game.ps1")
-    val hotReload =
-        providers
-            .gradleProperty("pzHotReload")
-            .getOrElse(
+    notCompatibleWithConfigurationCache("Starts the game as a long-lived external process with a compile-on-save watcher thread.")
+
+    val stopWatcher = AtomicBoolean(false)
+    var watcherThread: Thread? = null
+
+    doFirst {
+        val gameDir = resolveGameDir()
+        val configFile = gameDir.resolve("ProjectZomboid64.json")
+        check(configFile.isFile) { "Project Zomboid not found. Pass -PpzGameDir=<path> or set PZ_GAME_DIR." }
+        val configText = configFile.readText()
+        val vmArgs = jsonStrings(jsonArrayBlock(configText, "vmArgs"))
+        val agentJar = vmArgs.firstOrNull { it.startsWith("-javaagent:") }?.removePrefix("-javaagent:")
+        check(agentJar != null && File(agentJar).isFile) {
+            "The PzCore agent is not installed. Run the PzCore setup first (tools\\setup.ps1 in the PzCore repository), then run this again."
+        }
+        println("agent: $agentJar")
+
+        val hotReloadProp = providers.gradleProperty("pzHotReload")
+        val hotReloadDir: File? =
+            if (hotReloadProp.isPresent) {
+                hotReloadProp.get().takeIf { it.isNotBlank() }?.let { file(it) }
+            } else {
                 layout.buildDirectory
                     .dir("classes/java/main")
                     .get()
-                    .asFile.absolutePath,
+                    .asFile
+            }
+
+        // Prepare the isolated run cache (options.ini, mods, default.txt, reset sentinel).
+        val runDir =
+            layout.buildDirectory
+                .dir("pz-run")
+                .get()
+                .asFile
+        runDir.mkdirs()
+        val userHome = File(System.getProperty("user.home"))
+        val userOptions = File(userHome, "Zomboid/options.ini")
+        val optionLines =
+            if (userOptions.isFile) {
+                userOptions.readLines().toMutableList()
+            } else {
+                mutableListOf("version=8")
+            }
+
+        fun setOption(
+            key: String,
+            value: String,
+        ) {
+            val idx = optionLines.indexOfFirst { it.substringBefore('=').trim() == key }
+            if (idx >= 0) {
+                optionLines[idx] = "$key=$value"
+            } else {
+                optionLines += "$key=$value"
+            }
+        }
+        setOption("fullScreen", "false")
+        setOption("borderless", "false")
+        setOption("width", providers.gradleProperty("pzWidth").getOrElse("1280"))
+        setOption("height", providers.gradleProperty("pzHeight").getOrElse("720"))
+        File(runDir, "options.ini").writeText(optionLines.joinToString("\n") + "\n")
+
+        val modsDir = File(runDir, "mods")
+        modsDir.mkdirs()
+        val enabled = mutableListOf<String>()
+
+        fun installMod(source: File) {
+            if (!source.exists()) {
+                return
+            }
+            val info = source.walkTopDown().firstOrNull { it.isFile && it.name == "mod.info" } ?: return
+            val id =
+                info
+                    .readLines()
+                    .firstOrNull { Regex("^\\s*id\\s*=").containsMatchIn(it) }
+                    ?.substringAfter('=')
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+                    ?: return
+            val parent = info.parentFile
+            val modRoot =
+                if (parent.name == "common" || Regex("""\d+(\.\d+)+""").matches(parent.name)) {
+                    parent.parentFile
+                } else {
+                    parent
+                }
+            val target = File(modsDir, id)
+            target.deleteRecursively()
+            target.mkdirs()
+            modRoot.listFiles()?.forEach { it.copyRecursively(target.resolve(it.name), overwrite = true) }
+            if (!enabled.contains(id)) {
+                enabled += id
+            }
+            println("mod: $id")
+        }
+        installMod(projectDir.resolve("mod"))
+        val framework = File(userHome, "Zomboid/mods/PzCore")
+        installMod(if (framework.exists()) framework else projectDir.resolve("../PzCore/mod").canonicalFile)
+
+        val listText =
+            buildString {
+                append("VERSION = 1,\n\nmods\n{\n")
+                enabled.forEach { append("    mod = $it,\n") }
+                append("}\n\nmaps\n{\n}\n")
+            }
+        File(modsDir, "default.txt").writeText(listText)
+
+        // The game wipes default.txt on first launch in a fresh cache dir unless the
+        // release sentinel exists; seed it so the mods above survive the first launch.
+        val userModsDir = File(userHome, "Zomboid/mods")
+        val sentinels =
+            userModsDir.listFiles { f -> f.isFile && f.name.startsWith("reset-mods-") && f.name.endsWith(".txt") }
+        if (!sentinels.isNullOrEmpty()) {
+            sentinels.forEach { it.copyTo(File(modsDir, it.name), overwrite = true) }
+        } else {
+            File(modsDir, "reset-mods-42_00.txt")
+                .writeText("If this file does not exist, default.txt will be reset to empty (no mods active).")
+        }
+        println("run dir: $runDir")
+
+        // Compile-on-save watcher (plain javac): IDE auto-make does not fire while the
+        // game runs, and a Gradle-session build would queue behind this task.
+        if (hotReloadDir != null) {
+            val javac = findJavac()
+            val stubJar = pzSdk.outputJar.get().asFile
+            val srcDir = projectDir.resolve("src/main/java")
+            if (javac != null && stubJar.isFile && srcDir.isDirectory) {
+                fun snapshot(): Map<String, String> =
+                    srcDir
+                        .walkTopDown()
+                        .filter { it.isFile && it.extension == "java" }
+                        .associate { it.absolutePath to "${it.lastModified()}:${it.length()}" }
+                watcherThread =
+                    Thread({
+                        var snap = snapshot()
+                        while (!stopWatcher.get()) {
+                            try {
+                                Thread.sleep(700)
+                            } catch (e: InterruptedException) {
+                                break
+                            }
+                            val current = snapshot()
+                            if (current == snap) {
+                                continue
+                            }
+                            try {
+                                Thread.sleep(300)
+                            } catch (e: InterruptedException) {
+                                break
+                            }
+                            val sources =
+                                srcDir
+                                    .walkTopDown()
+                                    .filter { it.isFile && it.extension == "java" }
+                                    .map { it.absolutePath }
+                                    .toList()
+                            if (sources.isNotEmpty()) {
+                                println("[hot-reload watcher] compiling ${sources.size} source(s)...")
+                                val code =
+                                    ProcessBuilder(
+                                        listOf(
+                                            javac.absolutePath,
+                                            "-cp",
+                                            "${stubJar.absolutePath};${hotReloadDir.absolutePath}",
+                                            "-d",
+                                            hotReloadDir.absolutePath,
+                                        ) +
+                                            sources,
+                                    ).inheritIO()
+                                        .start()
+                                        .waitFor()
+                                println("[hot-reload watcher] javac exit=$code")
+                            }
+                            snap = snapshot()
+                        }
+                    })
+                        .apply {
+                            isDaemon = true
+                            name = "pzcore-hot-reload-watcher"
+                            start()
+                        }
+                println("hot reload watcher: javac=$javac watching $srcDir")
+            } else {
+                println("hot reload watcher: javac/stubs not found - rebuild manually (Ctrl+F9) after edits")
+            }
+        }
+
+        val classpathEntries = jsonStrings(jsonArrayBlock(configText, "classpath"))
+        (this as JavaExec).apply {
+            classpath = files(classpathEntries.map { File(gameDir, it) })
+            mainClass.set(
+                Regex(""""mainClass"\s*:\s*"([^"]+)"""")
+                    .find(configText)
+                    ?.groupValues
+                    ?.get(1)
+                    ?.replace('/', '.'),
             )
-    args("-HotReload", hotReload)
+            jvmArgs = vmArgs.toMutableList().apply { if (hotReloadDir != null) add("-Dpzcore.hotReload=${hotReloadDir.absolutePath}") }
+            args = listOf("-cachedir=${runDir.absolutePath}")
+            workingDir = gameDir
+        }
+    }
+
+    doLast {
+        stopWatcher.set(true)
+        watcherThread?.interrupt()
+    }
 }
