@@ -9,7 +9,7 @@ either from a sibling PzCore checkout next to this template, or from the `PzCore
 submodule:
 
 ```powershell
-git clone --recurse-submodules https://github.com/AzzoDude/PzCoreTemplate.git
+git clone https://github.com/ChaoswareHQ/PzCoreTemplate.git
 ```
 
 Without submodules, clone PzCore next to this template instead, or run
